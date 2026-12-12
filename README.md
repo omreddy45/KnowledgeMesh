@@ -1,323 +1,189 @@
-# KnowledgeMesh — Hybrid Knowledge Graph + RAG Technical Intelligence System
+# KnowledgeMesh
 
-**Version:** `1.1.0`  
-**Core Stack:** FastAPI · Python 3.13 · Neo4j 5.26 + APOC / NetworkX · FAISS (`IndexFlatIP`) · BM25Okapi · FastEmbed ONNX (`BAAI/bge-small-en-v1.5`, 384d) · OpenRouter LLMs · React 19 + TypeScript + Tailwind CSS v4 + D3-Force Canvas
+**Hybrid Knowledge Graph + RAG Technical Intelligence System**
 
----
-
-## 1. What KnowledgeMesh Is
-
-**KnowledgeMesh** is a full-stack **Hybrid GraphRAG (Knowledge Graph + Retrieval-Augmented Generation)** technical intelligence platform. It ingests unstructured and semi-structured technical documents (research papers, PDFs, Word specs, Markdown, HTML, JSON, CSV, and web URLs), constructs both a **dual semantic/lexical index** and a **multi-relational Knowledge Graph**, and lets users query, stream, visualize, and benchmark retrieval strategies side by side.
-
-### Core Problems It Solves
-1. **Context fragmentation in pure vector RAG:** Splitting documents into chunks breaks cross-section and cross-document structural dependencies. KnowledgeMesh pairs retrieved `[Chunk N]` prose passages with `1–3` hop graph neighborhoods and shortest bridge paths.
-2. **Lack of prose nuance & hub noise in pure KG QA:** Triples alone lose equations, exact metrics, and prose explanations, while naive graph traversals fan out into unrelated concepts. KnowledgeMesh enforces strict focus-token seeding, same-document affinity, and relevance-scored pruning.
-3. **Wasteful & ungrounded LLM calls:** Greetings, out-of-corpus queries, and empty retrievals are intercepted deterministically before calling an LLM, preventing hallucinated citations and wasted API quota.
-4. **Document metadata blindness & superscript corruption:** PDFs and IEEE-style papers often have superscripts attached to author names (`Sai Parab⁴`), empty PDF title metadata, and reference tables that outscore the paper's actual title in top-$K$ vector search. KnowledgeMesh extracts structured document metadata, normalizes superscripts cleanly, creates deterministic author/paper/institution graph triples, and routes metadata queries directly.
+KnowledgeMesh is a full-stack **GraphRAG** platform that combines **Neo4j** multi-hop knowledge graphs with **FAISS + BM25** semantic/lexical retrieval and **OpenRouter LLM** synthesis. Upload technical docs, specs, policies, manuals, research papers, or web pages—then explore the generated knowledge graph interactively, stream cited answers, run read-only Cypher queries, and benchmark retrieval modes side by side.
 
 ---
 
-## 2. High-Level System Architecture
+## Key Features
+
+- **Multi-Format Document Ingestion:** Parses `PDF`, `DOCX` (including Strict OOXML recovery), `MD`, `TXT`, `HTML`, `JSON`, `CSV`, and live web URLs with semantic paragraph/sentence chunking and automatic document metadata extraction (titles, authors, affiliations).
+- **Dual Vector + Lexical Retrieval:** Combines **FAISS `IndexFlatIP`** (384d local ONNX `BAAI/bge-small-en-v1.5` embeddings) and **BM25Okapi** via **Reciprocal Rank Fusion (RRF, $k=60$)** with exact cosine similarity verification and Unicode marker/superscript normalization.
+- **Automated Knowledge Graph Construction:** Extracts typed entities and directional relationships in bounded parallel batches using OpenRouter LLMs (with truncated-JSON recovery and heuristic fallback), plus deterministic document/author/organization metadata triples.
+- **Neo4j + Local Mirror Persistence:** Writes batched `UNWIND` Cypher `MERGE` updates to **Neo4j 5.26 + APOC** (local Docker or AuraDB) while maintaining a synchronized **NetworkX** JSON mirror so the app works seamlessly even without Neo4j running.
+- **Intent Routing & Evidence Grounding:** Classifies queries (`greeting`, `metadata_question`, `relationship_question`, `document_question`, `entity_question`, `technical_question`, `out_of_context`), validates corpus vocabulary coverage across 4 grounding gates, and short-circuits unanswerable queries with **zero LLM calls**.
+- **3-Way Retrieval Compare Arena:** Benchmarks **Pure Vector RAG**, **Pure Knowledge Graph**, and **KnowledgeMesh Hybrid** side by side with shared query embeddings and per-mode error isolation.
+- **Resilient LLM Client:** Supports configurable primary/fallback chains with per-model cooldowns (`600s` on `429`, `24h` on `404`), instant zero-sleep fallback switching, and per-call latency/token telemetry.
+
+---
+
+## Architecture Overview
 
 ```mermaid
-flowchart TB
-    UI["React 19 + TypeScript Studio\n(D3-Force Canvas, SSE Copilot, 3-Way Compare)"]
-    API["FastAPI + Uvicorn (Port 8000)\nREST + SSE (/api/* + SPA static dist)"]
+flowchart LR
+    UI["React 19 + TypeScript UI\n(D3-Force Graph, SSE Copilot, 3-Way Compare)"]
+    API["FastAPI + Uvicorn (Port 8000)"]
 
-    subgraph Ingestion["Ingestion & Extraction Pipeline"]
-        PARSE["Multi-Format Parser\n(PyMuPDF, python-docx + OOXML XML, BS4)"]
-        META["Header Metadata Extractor\n(Title, Authors, Affiliations, Abstract)"]
-        NORM["normalize_text() + Semantic Chunker\n(650 chars, 100 overlap, Document Header)"]
-        KG_DET["Deterministic Metadata KG\n(Person, Paper, Organization)"]
-        KG_LLM["Bounded Parallel LLM KG Extractor\n(Probe + Semaphore(2), JSON Repair)"]
+    subgraph Ingestion["Ingestion Pipeline"]
+        PARSE["Document & URL Parsers\n(PyMuPDF, python-docx, BS4)"]
+        CHUNK["Metadata + Text Normalization\n& Semantic Chunking"]
+        KG["Parallel LLM + Metadata\nKG Extraction"]
     end
 
-    subgraph Storage["Hybrid Retrieval & Persistence"]
-        EMB["FastEmbed ONNX\nBAAI/bge-small-en-v1.5 (384d)"]
-        FAISS["Dual FAISS IndexFlatIP\n(chunks.faiss + entities.faiss)"]
-        BM25["BM25Okapi + Cached Vocab Stats"]
-        NEO["Neo4j 5.26 + APOC\n(Batched UNWIND Cypher)"]
-        MIRROR["NetworkX MultiDiGraph Mirror\n(graph_mirror.json + PageRank + Communities)"]
+    subgraph Storage["Vector & Graph Stores"]
+        VEC["FAISS (384d BGE) + BM25Okapi"]
+        GRAPH["Neo4j 5.26 + APOC\n(with NetworkX Mirror)"]
     end
 
-    subgraph Query["Query & Synthesis Engine"]
-        ROUTER["Intent Router\n(7 intents + Focus Token Extractor)"]
-        GATE["4-Gate Corpus Grounding Check\n(Zero-LLM Short-Circuit)"]
-        RRF["Hybrid RRF (k=60) + Score Filter\n+ Focus-Token Graph Expansion"]
-        LLM["OpenRouterClient\n(Cooldown Circuit Breaker + Stream/JSON)"]
+    subgraph Query["Query & Synthesis"]
+        ROUTE["Intent Router & 4-Gate Grounding"]
+        HYB["RRF + Focus-Token Graph Expansion"]
+        LLM["OpenRouter LLM Client"]
     end
 
-    UI <-->|"HTTP JSON / SSE"| API
-    API --> PARSE --> META --> NORM
-    NORM --> EMB --> FAISS
-    NORM --> BM25
-    META --> KG_DET
-    NORM --> KG_LLM
-    KG_DET --> NEO
-    KG_DET --> MIRROR
-    KG_LLM --> NEO
-    KG_LLM --> MIRROR
-    KG_DET --> EMB
-    KG_LLM --> EMB
+    UI <-->|"REST / SSE"| API
+    API --> PARSE --> CHUNK --> VEC
+    CHUNK --> KG --> GRAPH
+    KG --> VEC
 
-    API --> ROUTER --> GATE
-    GATE -->|"insufficient_evidence"| API
-    GATE -->|"grounded / metadata"| RRF
-    RRF <--> FAISS
-    RRF <--> BM25
-    RRF <--> NEO
-    RRF <--> MIRROR
-    RRF --> LLM --> API
+    API --> ROUTE --> HYB
+    HYB <--> VEC
+    HYB <--> GRAPH
+    HYB --> LLM --> API
 ```
 
 ---
 
-## 3. Repository & Directory Layout
+## Tech Stack
 
-| Path | Role |
+| Layer | Technologies |
 |---|---|
-| `backend/app/main.py` | FastAPI entrypoint, lifespan (Neo4j connect + embedding warmup), all 19 `/api/*` endpoints, and SPA static serving from `frontend/dist`. |
-| `backend/app/config.py` | Pydantic `Settings` class, hot-reload of `.env` mtime changes, and safe non-secret persistence to `data/runtime_config.json`. |
-| `backend/app/models.py` | Pydantic schemas (`EntityItem`, `RelationItem`, `GraphSnapshot`, `ChunkRecord`, `QueryRequest`, `ConfigUpdateRequest`, etc.). |
-| `backend/app/services/embeddings.py` | Local ONNX `FastEmbed` (`BAAI/bge-small-en-v1.5`, 384d, L2-normalized) + optional OpenRouter embeddings provider. |
-| `backend/app/services/metadata_extractor.py` | PDF page-1 largest-font title & wrapped-author extraction (`extract_pdf_metadata`) + header author/affiliation/abstract parser (`parse_header_metadata`). |
-| `backend/app/services/docx_extractor.py` | Fault-tolerant DOCX parser (`python-docx` reading order + Strict OOXML XML recovery) + `extract_docx_metadata`. |
-| `backend/app/services/ingestor.py` | File/URL/text ingestion orchestrator, semantic chunker, chunk header injection, parallel LLM KG extraction, deterministic metadata triples, and chunk-entity linkage. |
-| `backend/app/services/vector_store.py` | Dual FAISS `IndexFlatIP` (`chunks.faiss`, `entities.faiss`), `BM25Okapi`, `RRF` fusion, and cached corpus token/document-frequency stats. |
-| `backend/app/services/graph_store.py` | Async Neo4j Bolt driver (batched `UNWIND` Cypher writes, `1–3` hop traversal, `run_cypher` read-only sandbox) + persistent NetworkX mirror + PageRank & community detection. |
-| `backend/app/services/query_router.py` | `normalize_text()`, conservative stemmer, stopword/framing-token filtering, 7-way intent classifier, and simple-factual query detection. |
-| `backend/app/services/rag_engine.py` | Retrieval orchestration (`vector`, `graph`, `hybrid`), 4-gate grounding validator, metadata lookup, focus-token graph seeding, adaptive prompting, 3-way compare, and SSE streaming. |
-| `backend/app/services/llm_client.py` | OpenRouter client with configurable 429/404 cooldown circuit breaker, zero-sleep model switching, truncated/wrapped KG JSON recovery, 60s key status caching, and completion telemetry logging. |
-| `backend/app/services/demo_corpus.py` | Prebuilt enterprise demo datasets with curated seed graphs for instant zero-API-burn exploration. |
-| `backend/tests/` | Unit & integration test suites (`test_routing_and_relevance.py`, `test_docx_ingestion.py`). |
-| `frontend/src/` | React 19 + TypeScript SPA (`api.ts`, `App.tsx`, `types.ts`, and 10 UI components). |
-| `docker-compose.yml` | Local `neo4j:5.26-community` + `apoc` container definition on ports `7474` (HTTP) and `7687` (Bolt). |
-| `start.ps1` | Windows launcher starting FastAPI/Uvicorn on `http://127.0.0.1:8000` (which also serves the built frontend). |
-
-### Persistent Runtime Storage (`DATA_DIR=./data`, gitignored)
-- `data/vector_store/chunks.faiss` — 384d FAISS `IndexFlatIP` of document chunks
-- `data/vector_store/entities.faiss` — 384d FAISS `IndexFlatIP` of canonical entity descriptions
-- `data/vector_store/metadata.json` — Serialized `ChunkRecord`s, `entity_ids`, `entity_texts`, and document metadata (`extracted_title`, `authors`, `affiliations`, `filename`, `graph_status`, etc.)
-- `data/graph_store/graph_mirror.json` — Synchronized NetworkX node/edge mirror
-- `data/model_cache/` — Cached FastEmbed ONNX model weights (`BAAI/bge-small-en-v1.5`)
-- `data/runtime_config.json` — Non-secret UI runtime overrides (`openrouter_model`, `embedding_provider`, `neo4j_uri`, `neo4j_user`)
+| **Backend** | Python 3.13, FastAPI, Uvicorn, Pydantic v2, `sse-starlette`, `httpx` |
+| **Embeddings & Search** | FastEmbed ONNX (`BAAI/bge-small-en-v1.5`, 384d), `faiss-cpu` (`IndexFlatIP`), `rank-bm25` |
+| **Knowledge Graph** | Neo4j 5.26 + APOC (`neo4j` async driver), NetworkX (`MultiDiGraph`), `rapidfuzz` |
+| **Document Parsing** | PyMuPDF (`pymupdf`), `python-docx` + OOXML XML recovery, `beautifulsoup4` |
+| **LLM Orchestration** | OpenRouter API (`nvidia/nemotron-3.5-super-vl:free` primary, `google/gemma-4-26b-a4b-it:free` & `openrouter/free` fallbacks) |
+| **Frontend** | React 19, TypeScript, Tailwind CSS v4, Vite 6, `d3-force`, `lucide-react`, `react-markdown` |
 
 ---
 
-## 4. How Data Ingestion Works
+## How It Works
 
-All file uploads (`/api/ingest/file`), URL imports (`/api/ingest/url`), raw text (`/api/ingest/text`), and demo presets (`/api/demo/load/{preset_id}`) flow through a fault-isolated 5-stage pipeline in `backend/app/services/ingestor.py`:
+### 1. Ingestion Pipeline
+1. **Parse & Extract Metadata:** Extracts clean text along with document titles, authors, and organizations from headers/properties.
+2. **Normalize & Chunk:** Normalizes footnote/superscript markers cleanly and splits text into ~650-character semantic chunks (100-character overlap) prefixed with `[Document: <title> | File: <filename>]`.
+3. **Index Vectors First:** Generates 384d L2-normalized embeddings and saves to `chunks.faiss` + `BM25Okapi` before running graph extraction.
+4. **Build Knowledge Graph:** Runs a fast first-batch probe followed by bounded parallel LLM calls (`asyncio.Semaphore(2)`) to extract entities and `UPPER_SNAKE_CASE` relations, merges fuzzy duplicates (`rapidfuzz >= 90`), and writes batched `UNWIND` Cypher queries to Neo4j + `graph_mirror.json`.
 
-### Stage 1: Format Parsing & Structured Metadata Extraction
-- **PDF (`pymupdf`):** Extracts page text and runs `extract_pdf_metadata()` on page 1 (`page.get_text("dict")`). Even when PDF metadata `title` is blank, it locates the largest-font spans near the top of page 1, joins wrapped title lines, and captures lines between the title and `Abstract` as author/affiliation candidates (joining wrapped author lines across line breaks).
-- **DOCX (`docx_extractor.py`):** Validates ZIP/OOXML magic bytes (rejecting OLE2 encrypted `.doc`, `.xlsx`/`.pptx` renames, and corrupted archives). Primary extraction reads body paragraphs, tables, SDTs, and deduplicated headers/footers in reading order via `python-docx`; Strict OOXML (`purl.oclc.org`) or broken relationship packages fall back to direct XML parsing (`_extract_via_ooxml_xml`). `extract_docx_metadata()` checks `core_properties.title`, then `Title`/`Heading 1` style, then the first line, followed by `parse_header_metadata()`.
-- **HTML / Web URLs (`BeautifulSoup`):** Strips `<script>`, `<style>`, `<noscript>`, navigation, headers, and footers.
-- **Markdown / TXT / JSON / CSV:** UTF-8 BOM-safe decoding (`utf-8-sig`).
-
-### Stage 2: Superscript-Safe Normalization & Semantic Chunking
-- **`normalize_text()`** (`query_router.py`) replaces Unicode superscripts and footnote markers (`⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻*†‡`) with a space **before** `unicodedata.normalize("NFKC", ...)` so `"Parab⁴"` becomes `"Parab "` (never `"Parab4"`) and `"¹²³⁴⁵⁶⁷Department"` becomes `" Department"`.
-- **`semantic_chunk_text()`** splits on paragraph boundaries (`\n\n`) and falls back to sentence splitting (`(?<=[.!?])\s+`) when a paragraph exceeds `chunk_size` (default `650` chars, `100` char overlap).
-- Every `ChunkRecord` is prefixed with:
-  ```text
-  [Document: <extracted_title or title> | File: <filename>]
-  <chunk body>
-  ```
-  This anchors every chunk to its true paper title and filename both in vector/BM25 indexes and in LLM prompts.
-
-### Stage 3: Vector & Lexical Indexing (Fault-Isolated Commit)
-- Chunks are embedded in batches of `32` via `BAAI/bge-small-en-v1.5` (384d L2-normalized float32 vectors) and committed to `chunks.faiss` + `BM25Okapi` **before** graph extraction runs, so an upstream LLM error never loses indexed vectors.
-- Re-ingesting the same `doc_id` (`sha1(title:len:prefix)[:12]`) atomically replaces prior chunks and rebuilds BM25 + FAISS.
-
-### Stage 4: Hybrid Knowledge Graph Extraction (Deterministic + Parallel LLM)
-1. **Deterministic Metadata Triples (Zero LLM Calls):** Whenever authors are extracted from a paper/document header, `ingest_document()` automatically emits:
-   - `Paper` node (`extracted_title`)
-   - `Person` node for each author + `(Person)-[:AUTHORED]->(Paper)`
-   - `Organization` node for each affiliation + `(Person)-[:AFFILIATED_WITH]->(Organization)`
-2. **LLM Entity & Relation Extraction:**
-   - Chunks are grouped into `~6,000`-char batches (capped at `6` batches per document to protect free-tier daily quota).
-   - **Probe-then-fan-out:** Batch 0 runs first sequentially so any `429`/`404` model cooldowns or daily-quota/auth aborts take effect immediately; batches `1..5` then execute concurrently under `asyncio.Semaphore(2)`.
-   - `extract_knowledge_graph()` requests at most 15 canonical entities and 20 `UPPER_SNAKE_CASE` relations (`max_tokens=3000`, `json_mode=True`, reasoning disabled).
-   - **Resilient Parsing:** `_extract_json_block()` + `_repair_truncated_json()` + `_normalize_kg_payload()` handle Markdown fences, trailing commas, mid-stream truncated arrays (recovering complete elements before cutoff), wrapper keys (`knowledge_graph`, `graph`, `data`, `result`), and key aliases (`nodes`/`edges`, `from`/`to`, `predicate`).
-   - If a batch fails LLM extraction, `_heuristic_fallback_triples()` extracts capitalized-phrase co-occurrences for that batch only (`graph_status="partial"` or `"fallback"`).
-
-### Stage 5: Entity Resolution, Batched Neo4j Writes & Chunk Linkage
-- **Entity Resolution (`_resolve_entity_id`):** Normalizes names via `normalize_text()`, maps to snake-case IDs, checks exact name/alias matches, and merges near-duplicates with `rapidfuzz.fuzz.token_sort_ratio >= 90`.
-- **Dual Persistence:**
-  - Local NetworkX `MultiDiGraph` saved to `data/graph_store/graph_mirror.json`.
-  - If Neo4j Bolt is reachable, `_write_neo4j()` runs `UNWIND $entities AS ent MERGE (e:Entity {id: ent.id})` and **groups edges by relationship label** into batched `UNWIND $rows AS row` queries using two separate `MATCH` clauses (`MATCH (s:Entity ...)` + `MATCH (t:Entity ...)`)—eliminating both N+1 round-trips and Neo4j `CartesianProduct` warnings.
-- Canonical entity descriptions are embedded into `entities.faiss`, and each chunk records the canonical `entity_ids` appearing in its normalized body text.
+### 2. Query & Retrieval Pipeline
+1. **Route Intent:** Greetings skip retrieval (`0 ms`); metadata queries (`title`, `author`, `abstract`, `affiliation`) retrieve stored document metadata and lead chunks directly; technical/entity/relationship queries run hybrid search.
+2. **Hybrid Search & Grounding:** Fuses dense FAISS + BM25 via RRF, verifies cosine/lexical thresholds, and runs a 4-gate out-of-vocabulary check. Empty or ungrounded queries return `"No relevant information was found in the indexed documents."` without calling an LLM.
+3. **Graph Traversal & Synthesis:** Seeds graph expansion strictly from focus-token-matched entities (`1–3` hops, `1`-hop for entity lookups), computes shortest bridge paths, and streams a grounded response with inline `[Chunk N]` citations.
 
 ---
 
-## 5. How Retrieval, Gating & Synthesis Work
+## Project Structure
 
-### 5.1 Deterministic Intent Classification (`query_router.py`)
-Every query is classified before touching embeddings or LLMs:
-
-| Intent | Trigger Examples | Retrieval / Handling Behavior |
-|---|---|---|
-| `greeting` | `"hi"`, `"hello how are you"`, `"thanks"` | `skip_retrieval=True` (`0 ms`, zero embeddings, zero LLM calls). |
-| `out_of_context` | Everyday off-topic keywords (`recipe`, `weather`, `cricket`, `movie`, etc.) | Runs corpus check with strict grounding gates; short-circuits if unindexed. |
-| `metadata_question` | `title`, `author(s)`, `written by`, `who wrote`, `abstract`, `keywords`, `affiliation`, `published` | Bypasses top-$K$ drift & OOV gate; returns stored document metadata + chunks `0–1` + `1`-hop `Paper`/`Person` KG subgraph. |
-| `relationship_question` | `connect`, `relationship`, `depend`, `path`, `impact`, `compare`, `vs` | Full multi-hop (`1–3`) subgraph + shortest bridge paths + RRF chunks. |
-| `document_question` | `summarize`, `document`, `paper`, `pdf`, `mentioned`, `according to` | Applies document-title/filename affinity filtering (`_matched_doc_ids`). |
-| `entity_question` | `"who is X"`, `"what is X"`, `"define X"`, `"describe X"` | Strict focus-token graph seeding (`hops=1`) + focus-token BM25 chunk rescue. |
-| `technical_question` | Default technical / architecture / stack queries | Full hybrid RRF + multi-hop graph traversal + optional tech-stack categorization. |
-
-### 5.2 Hybrid Vector + Lexical Search & Filtering (`vector_store.py`, `rag_engine.py`)
-1. **Query Embedding:** Prepends BGE retrieval instruction (`"Represent this sentence for searching relevant passages: {query}"`).
-2. **Parallel Search:** Runs FAISS dense cosine (`top_k * 2`) and normalized `BM25Okapi` (`top_k * 2`), fusing ranks via **Reciprocal Rank Fusion**:
-
-   $$\text{RRF}(d) = \sum \frac{1}{60 + \text{rank}(d)}$$
-
-3. **Exact Cosine Reconstruction:** If a chunk hit via BM25 wasn't in the dense top-$K$, its vector is reconstructed from `chunks.faiss` via `reconstruct(pos)` to compute exact cosine similarity (`dense_score`) and reject accidental keyword collisions.
-4. **Threshold + Focus-Token Rescue (`_filter_chunks`):**
-   - Standard pass: `dense_score >= 0.56` or (`bm25_score >= 2.0` and `dense_score >= 0.48`).
-   - Exact focus-token rescue (when `route` is active): rescues exact proper-name / lexical matches (e.g., `"who is sai parab"` where `bm25=8.07`, `dense=0.3999`) when normalized chunk tokens cover the query's focus tokens (`dense >= 0.20` for full focus match, or `bm25 >= 4.0` and `dense >= 0.30`).
-
-### 5.3 Four-Gate Evidence Grounding & Zero-LLM Short-Circuit
-`_assess_query_grounding()` extracts `focus_tokens` (stripping stopwords and `GENERIC_QUERY_FRAMING_TOKENS`) and checks them against the cached corpus vocabulary + stems (`corpus_token_stats()` + graph entity names/aliases):
-1. **Gate 1 (`no_corpus_vocabulary_match`):** 100% of focus tokens are OOV and `best_dense < 0.78` and `top_entity_score < 0.78`.
-2. **Gate 2 (`ubiquitous_anchor_only_missing_target`):** Only ubiquitous corpus-wide terms (`df / n_chunks > 0.35`) matched while target terms are OOV (`oov_ratio >= 0.40`).
-3. **Gate 3 (`majority_terms_missing_from_corpus`):** `>= 2` OOV terms (`oov_ratio >= 0.50`) without strong multi-term core match.
-4. **Gate 4 (`multiple_missing_concepts_weak_evidence`):** `>= 2` OOV terms with weak dense/entity scores (`< 0.74`).
-
-If `insufficient_evidence` is `True` **or** active mode retrieval returns empty (`0` chunks, `0` graph nodes, no metadata):
-- `run_mode_once()`, `compare_all_modes()`, and `stream_graphrag_answer()` **do not call any LLM** (`llm_called: false`, `model: "grounding-gate"`, `llm_ms: 0.0`) and immediately return:
-  > `"No relevant information was found in the indexed documents."`
-
-### 5.4 Focus-Token Graph Seeding, Relevance Pruning & Cypher Sandbox
-- **Strict Focus Seeding (`_select_graph_seeds`):** For `entity_question` and person/mention `document_question` queries, seeds are strictly restricted to entities whose `name`/`aliases` match the query's focus tokens—returning `0` graph nodes if none match rather than expanding from unrelated chunk concepts or hub nodes.
-- **Traversal & Analytics (`graph_store.py`):** Uses Neo4j `MATCH (s:Entity)-[r*1..{hops}]-(t:Entity)` when live (or NetworkX BFS mirror), scoring neighbors by semantic score, query token overlap, same-document membership, and degree cap (`hops=1` for entity/metadata lookups), plus shortest bridge paths (`2 <= len <= 4`) and NetworkX PageRank + label-propagation communities.
-- **Read-Only Cypher Explorer (`run_cypher`):** Rejects mutating keywords (`CREATE`, `MERGE`, `DELETE`, `DETACH`, `SET`, `REMOVE`, `DROP`, `CALL`, `LOAD CSV`, `FOREACH`) and unbounded `*` paths before execution, with a local-mirror `MATCH ... WHERE ... RETURN ... ORDER BY ... LIMIT` evaluator when Neo4j is offline.
-
-### 5.5 Adaptive Prompt Templates (`_build_rag_prompt`)
-- **Simple factual / metadata lookups (`is_simple_factual_query`):** Concise 1–3 sentence direct answer + `### Sources`.
-- **Technology stack queries (`is_tech_stack_query`):** Strict categorized headings (`Programming Languages`, `Frontend Frameworks`, `Backend Technologies`, `Libraries`, `Development Tools`, `Styling and Design Systems`, `Sources`) with an explicit guard against misclassifying fonts/aesthetics as languages/frameworks.
-- **Analytical / explanation queries:** Structured 5-section output (`Direct Answer`, `Explanation`, `Relevant Components`, `Relationships / Dependencies`, `Sources`).
+```text
+├── backend/
+│   ├── app/
+│   │   ├── main.py                     # FastAPI routes & SPA serving
+│   │   ├── config.py                   # .env & runtime_config.json settings
+│   │   ├── models.py                   # Pydantic request/response schemas
+│   │   └── services/
+│   │       ├── embeddings.py           # Local FastEmbed (384d) & OpenRouter embeddings
+│   │       ├── ingestor.py             # Ingestion pipeline & parallel KG extraction
+│   │       ├── docx_extractor.py       # DOCX parser + Strict OOXML fallback
+│   │       ├── metadata_extractor.py   # PDF/DOCX header metadata extraction
+│   │       ├── vector_store.py         # Dual FAISS + BM25 + RRF engine
+│   │       ├── graph_store.py          # Neo4j async driver + NetworkX mirror & Cypher
+│   │       ├── query_router.py         # Text normalization & 7-intent query router
+│   │       ├── rag_engine.py           # Grounding gates, GraphRAG, Compare & SSE
+│   │       ├── llm_client.py           # OpenRouter client, cooldowns & JSON repair
+│   │       └── demo_corpus.py          # Prebuilt demo datasets
+│   ├── tests/                          # Unit & integration tests
+│   └── requirements.txt
+├── frontend/
+│   ├── src/
+│   │   ├── api.ts, App.tsx, types.ts   # Typed REST/SSE client & workspace shell
+│   │   └── components/                 # Dashboard, ChatCopilot, IngestStudio,
+│   │                                   # KnowledgeGraphCanvas, ArenaCompare,
+│   │                                   # CypherVectorLab, ArchitectureLab, Settings
+│   ├── package.json
+│   └── vite.config.ts
+├── docker-compose.yml                  # Neo4j 5.26 + APOC container
+├── start.ps1                           # Windows launcher (http://127.0.0.1:8000)
+└── .env.example                        # Environment variable template
+```
 
 ---
 
-## 6. LLM Orchestration & Resilience (`llm_client.py`)
+## API Endpoints & UI Views
 
-- **Default Model Chain (`.env` / `config.py`):**
-  1. Primary: `nvidia/nemotron-3.5-super-vl:free` (120B/12B MoE, 1M context)
-  2. Fallback #1: `google/gemma-4-26b-a4b-it:free` (26B/4B MoE, 262K context)
-  3. Fallback #2: `openrouter/free` (OpenRouter Auto Free Router)
-- **Cooldown Circuit Breaker (`_available_models`, `_mark_failed`):**
-  - `HTTP 429` (transient): cools down that model for `openrouter_rate_limit_cooldown_seconds` (default `600s`) or `Retry-After` if longer, and **immediately** advances to the next model with **zero sleep**.
-  - `HTTP 429` (`free-models-per-day`): skips all remaining `:free` models for that request immediately.
-  - `HTTP 404`: cools down the retired/missing model for `24h`.
-  - `HTTP 401/402/403`: aborts immediately without retrying fallbacks (redacting any key substring from error messages).
-  - Changing `OPENROUTER_API_KEY` in `.env` reloads automatically via mtime check and resets all cooldowns and caches.
-- **Telemetry & Key Caching:**
-  - Every `chat_complete()` and `stream_chat()` logs one summary line after body/stream completion:
-    `LLM completed model=... purpose=... duration_ms=... prompt_tokens=... completion_tokens=... fallback_count=...`
-  - `get_key_status()` caches `/api/v1/key` responses for `60s` to prevent redundant calls during UI status polling.
-
----
-
-## 7. Complete Backend API Reference (`backend/app/main.py`)
-
-| Method & Endpoint | Purpose |
+### Core REST & SSE APIs
+| Endpoint | Purpose |
 |---|---|
-| `GET /api/health` | Service liveness check. |
-| `GET /api/status` | Neo4j status, vector/FAISS stats, embedding status, graph node/edge counts, LLM chain + cached OpenRouter key status, and config source metadata. |
-| `GET /api/graph?limit=250` | Graph snapshot sorted by degree/PageRank with community IDs and backend indicator (`neo4j` or `local_mirror`). |
-| `GET /api/graph/node/{node_id}` | Node attributes, degree, 1-hop neighborhood, and linked document chunks. |
-| `GET /api/documents` | Lists indexed documents with chunk/entity/relation counts, extracted metadata, and status flags. |
-| `POST /api/ingest/text` | Ingests raw text payload (`title`, `text`, `chunk_size`, `chunk_overlap`, `extract_with_llm`). |
-| `POST /api/ingest/file` | Multipart upload for PDF, DOCX, MD, TXT, HTML, JSON, CSV (25 MB cap) with metadata extraction. |
-| `POST /api/ingest/url` | Fetches, cleans HTML, and ingests a web page. |
-| `GET /api/demo/presets` | Lists curated demo datasets. |
-| `POST /api/demo/load/{preset_id}?use_llm=false` | Loads a demo preset using curated triples or live LLM extraction. |
-| `DELETE /api/documents/{doc_id}` | Removes document chunks from FAISS/BM25, cleans Neo4j/mirror nodes & edges, and rebuilds entity FAISS. |
-| `POST /api/reset` | Clears all FAISS indexes, BM25, documents, and graph stores. |
-| `POST /api/query` | Single-mode RAG/KG/Hybrid query (`vector`, `graph`, or `hybrid`). |
-| `POST /api/query/stream` | SSE stream emitting `step`, `context`, `model`, `token`, `done`, or `error` events. |
-| `POST /api/compare` | Runs `vector`, `graph`, and `hybrid` side-by-side sharing 1 query embedding + search with independent LLM error isolation. |
-| `POST /api/search/debug` | Returns raw `hybrid` (RRF), `dense`, `bm25`, and `entities` scores for retrieval debugging. |
-| `POST /api/cypher` | Executes read-only Cypher queries against Neo4j (or local mirror fallback). |
-| `POST /api/neo4j/sync` | Pushes the full local NetworkX mirror into Neo4j via batched `UNWIND` writes. |
-| `POST /api/config` | Validates and updates active LLM model, embedding provider, and Neo4j credentials (persisting only non-secret fields to `runtime_config.json`). |
-| `GET /{full_path:path}` | Serves the built React SPA (`frontend/dist/index.html`). |
+| `GET /api/health`, `GET /api/status` | Service health, Neo4j/FAISS stats, LLM chain & cached key status |
+| `POST /api/ingest/file`, `/text`, `/url` | Ingest documents, raw text, or web pages |
+| `GET /api/documents`, `DELETE /api/documents/{id}` | List or delete indexed documents across FAISS & Neo4j |
+| `GET /api/demo/presets`, `POST /api/demo/load/{id}` | Load curated sample workspaces |
+| `POST /api/query`, `POST /api/query/stream` | Standard JSON query or live SSE streaming answer |
+| `POST /api/compare` | 3-way benchmark (`vector`, `graph`, `hybrid`) |
+| `GET /api/graph`, `GET /api/graph/node/{id}` | Graph snapshot (with PageRank & communities) & node inspection |
+| `POST /api/cypher`, `POST /api/neo4j/sync` | Read-only Cypher console & local-mirror-to-Neo4j sync |
+| `POST /api/search/debug` | Raw RRF, dense, BM25, and entity similarity scores |
+| `POST /api/config`, `POST /api/reset` | Runtime model/Neo4j configuration & workspace reset |
+
+### Frontend Workspace Tabs
+1. **Dashboard** — System metrics, Neo4j/LLM status, and recent activity
+2. **Explore & Copilot** — Streaming SSE Q&A with pipeline trace and `[Chunk N]` citations
+3. **Ingest Studio** — Drag-and-drop file/URL/text ingestion, demo presets, and Neo4j sync
+4. **Knowledge Graph** — Interactive D3-Force graph canvas with node/edge inspection
+5. **Compare Retrieval** — Side-by-side `Vector` vs `Graph` vs `Hybrid` arena
+6. **Query Lab** — Read-only Cypher console and RRF/BM25/dense score debugger
+7. **LLM & Stack** — Active model profiles and architecture overview
+8. **Settings** — Runtime model, embedding provider, and Neo4j connection settings
 
 ---
 
-## 8. Frontend Studio (`frontend/src/`)
+## Quick Start
 
-Built with **React 19**, **TypeScript**, **Tailwind CSS v4**, **lucide-react**, **react-markdown + remark-gfm**, and **d3-force** (`frontend/vite.config.ts` proxies `/api` to `http://127.0.0.1:8000` in dev mode; production assets in `frontend/dist` are served directly by FastAPI):
-
-| Tab (`Sidebar.tsx`) | Component | Capabilities |
-|---|---|---|
-| **Dashboard** | `Dashboard.tsx` | Workspace metrics (documents, chunks, graph nodes/edges, Neo4j/Mirror state, OpenRouter key health) + session activity feed. |
-| **Explore & Copilot** | `ChatCopilot.tsx` | Live SSE streaming chat with step trace (`routing` → `embedding` → `retrieval` → `synthesis`), inline `[Chunk N]` citations, and active subgraph highlighting. |
-| **Ingest Studio** | `IngestStudio.tsx` | Drag-and-drop file upload (180s timeout), URL & raw text ingestion, demo preset loader, document library management, and Neo4j sync trigger. |
-| **Knowledge Graph** | `KnowledgeGraphCanvas.tsx` | Interactive HTML5 Canvas + `d3-force` graph explorer with node/edge inspection, community coloring, search/focus, and query subgraph overlays. |
-| **Compare Retrieval** | `ArenaCompare.tsx` | 3-column side-by-side benchmark (`Pure Vector RAG` vs `Pure Knowledge Graph` vs `KnowledgeMesh Hybrid`) with per-mode latency, chunk/node counts, and isolated error panels. |
-| **Query Lab** | `CypherVectorLab.tsx` | Interactive read-only Cypher console + Hybrid/Dense/BM25/Entity score debugger (`/api/search/debug`). |
-| **LLM & Stack** | `ArchitectureLab.tsx` | Model profile matrix, context windows, structured-output support, and system architecture inspector. |
-| **Settings** | `Settings.tsx` | Runtime configuration for OpenRouter model selection, embedding provider, and Neo4j Bolt/AuraDB configuration. |
-
----
-
-## 9. Team Role & Work Division (4 Members — 25% Each)
-
-| Member | Role | Core Scope & Owned Modules | Share |
-|---|---|---|---|
-| **Om** | **Simple RAG, Document Ingestion & Vector Search** | Multi-format file/URL parsing (`docx_extractor.py`, `metadata_extractor.py`), superscript normalization & semantic chunking (`ingestor.py`), 384d FastEmbed ONNX (`embeddings.py`), FAISS + BM25 + RRF search (`vector_store.py`), pure-RAG mode (`rag_engine.py`), and `test_docx_ingestion.py`. | **25%** |
-| **Sanskar** | **Frontend Studio & Client Integration** | Full React 19 + TypeScript + Tailwind CSS v4 SPA (`App.tsx`, `api.ts`, `types.ts`), all 8 workspace views (`Dashboard`, `ChatCopilot`, `IngestStudio`, `KnowledgeGraphCanvas` D3-Force, `ArenaCompare`, `CypherVectorLab`, `ArchitectureLab`, `Settings`), SSE streaming UI, and Vite build. | **25%** |
-| **Sai** | **Knowledge Graph Storage, Neo4j & Infrastructure** | Docker Neo4j 5.26 + APOC (`docker-compose.yml`), async Bolt driver, batched `UNWIND` Cypher writes, NetworkX local mirror & sync, fuzzy entity resolution, PageRank/community analytics, read-only Cypher sandbox (`graph_store.py`), plus `config.py`, `models.py`, `start.ps1`, and `LocalMirrorCypherTests` / `SettingsPersistenceAndValidationTests`. | **25%** |
-| **Shourya** | **KG Extraction, GraphRAG Routing & LLM Orchestration** | OpenRouter client with 600s cooldown circuit breaker & completion telemetry (`llm_client.py`), LLM KG extraction & truncated-JSON repair + deterministic `Person`/`Paper`/`Organization` triples, 7-intent router (`query_router.py`), 4-gate grounding (zero-LLM short-circuit), focus-token graph seeding, 1–3 hop GraphRAG traversal, 3-way compare backend (`rag_engine.py`, `demo_corpus.py`), and `test_routing_and_relevance.py`. | **25%** |
-
----
-
-## 10. Configuration, Setup & Running the Project
-
-### 1. Environment Configuration
-Copy `.env.example` to `.env` and add your `OPENROUTER_API_KEY`:
+### 1. Configure Environment
 ```powershell
 Copy-Item .env.example .env
 ```
-Key variables in `.env.example`:
-- `OPENROUTER_API_KEY` — OpenRouter API secret (kept strictly in `.env` or session memory; never written to `runtime_config.json` or logs).
-- `OPENROUTER_MODEL` — Default: `nvidia/nemotron-3.5-super-vl:free`.
-- `OPENROUTER_FALLBACK_MODELS` — Default: `google/gemma-4-26b-a4b-it:free,openrouter/free`.
-- `OPENROUTER_RATE_LIMIT_COOLDOWN_SECONDS` — Default: `600`.
-- `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD`, `NEO4J_DATABASE` — Supports local Docker (`bolt://localhost:7687`) or Neo4j AuraDB (`neo4j+s://...` with `neo4j+ssc://` fallback).
-- `EMBEDDING_PROVIDER` — `local` (`BAAI/bge-small-en-v1.5`, 384d, zero quota) or `openrouter`.
-- `DATA_DIR` — Default: `./data`.
+Edit `.env` and set your `OPENROUTER_API_KEY`. Default embeddings run locally (`EMBEDDING_PROVIDER=local`) with zero API quota usage.
 
-### 2. Optional: Start Neo4j 5.26 + APOC via Docker
+### 2. Start Neo4j via Docker *(Optional)*
 ```powershell
 docker compose up -d
 ```
-*(If Neo4j is not running, KnowledgeMesh runs seamlessly on its local NetworkX mirror and lets you sync to Neo4j anytime via the UI or `/api/neo4j/sync`.)*
+> If Neo4j is not running, KnowledgeMesh runs on its local NetworkX mirror (`./data/graph_store/graph_mirror.json`) and lets you sync to Neo4j anytime.
 
-### 3. Install & Build
+### 3. Install Dependencies & Build Frontend
 ```powershell
-# Backend virtual environment
+# Backend
 python -m venv .venv
-.\.venv\Scripts\pip.exe install -r backend/requirements.txt
+.\.venv\Scripts\pip.exe install -r backend\requirements.txt
 
-# Frontend build (served by FastAPI at http://127.0.0.1:8000)
+# Frontend production bundle
 cd frontend
 npm install
 npm run build
 cd ..
 ```
 
-### 4. Launch & Verify
-- **Run full stack (http://127.0.0.1:8000):**
-  ```powershell
-  powershell -ExecutionPolicy Bypass -File .\start.ps1
-  ```
-- **Optional Vite hot-reload dev server (http://localhost:5173):**
-  ```powershell
-  cd frontend
-  npm run dev
-  ```
-- **Run backend test suite:**
-  ```powershell
-  .\.venv\Scripts\python.exe -m unittest discover -s backend/tests -v
-  ```
+### 4. Run the Application
+```powershell
+powershell -ExecutionPolicy Bypass -File .\start.ps1
+```
+Open **`http://127.0.0.1:8000`** in your browser.  
+*(Optional Vite hot-reload dev server: run `cd frontend; npm run dev` and open `http://localhost:5173`.)*
+
+### 5. Run Tests
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s backend\tests -v
+```
+
+---
